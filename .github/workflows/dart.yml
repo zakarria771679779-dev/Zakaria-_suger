@@ -21,35 +21,116 @@ jobs:
           flutter-version: '3.24.5'
           channel: stable
 
-      - name: Prepare and Build APK
+      - name: Prepare and Build
         run: |
           set -e
           cp lib/main.dart /tmp/m.dart
           cp pubspec.yaml /tmp/p.yaml
 
           flutter create --org com.zakaria --project-name zakaria_sugar --platforms=android .
+
           cp /tmp/m.dart lib/main.dart
           cp /tmp/p.yaml pubspec.yaml
           rm -rf test
 
+          mkdir -p assets/fonts assets/images
+          curl -fsSL -o assets/fonts/Amiri-Regular.ttf https://raw.githubusercontent.com/google/fonts/main/ofl/amiri/Amiri-Regular.ttf
+          curl -fsSL -o assets/fonts/Amiri-Bold.ttf https://raw.githubusercontent.com/google/fonts/main/ofl/amiri/Amiri-Bold.ttf
+
+          python3 -m pip install --quiet pillow arabic-reshaper python-bidi
+          python3 - << 'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          import arabic_reshaper
+          from bidi.algorithm import get_display
+          import pathlib, shutil
+
+          def ar(t):
+              return get_display(arabic_reshaper.reshape(t))
+
+          W = 1024
+          img = Image.new("RGBA", (W, W), (0, 121, 107, 255))
+          d = ImageDraw.Draw(img)
+          for y in range(W):
+              g = int(77 + (137 - 77) * y / W)
+              b = int(96 + (115 - 96) * y / W)
+              d.line([(0, y), (W, y)], fill=(0, g, b, 255))
+
+          d.ellipse([36, 36, W - 36, W - 36], outline=(212, 175, 55, 255), width=22)
+          d.ellipse([80, 80, W - 80, W - 80], fill=(0, 105, 92, 255), outline=(255, 255, 255, 60), width=4)
+
+          d.polygon([(512, 95), (600, 235), (424, 235)], fill=(255, 255, 255, 245))
+          d.ellipse([424, 155, 600, 331], fill=(255, 255, 255, 245))
+
+          try:
+              font_lat_big = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 112)
+              font_lat_med = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 48)
+              font_lat_small = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 42)
+          except Exception:
+              font_lat_big = ImageFont.load_default()
+              font_lat_med = ImageFont.load_default()
+              font_lat_small = ImageFont.load_default()
+
+          font_ar_bold = ImageFont.truetype("assets/fonts/Amiri-Bold.ttf", 82)
+          font_ar_small = ImageFont.truetype("assets/fonts/Amiri-Bold.ttf", 46)
+          font_ar_tiny = ImageFont.truetype("assets/fonts/Amiri-Regular.ttf", 40)
+
+          def center(text, font, y, fill):
+              bbox = d.textbbox((0, 0), text, font=font)
+              tw = bbox[2] - bbox[0]
+              d.text(((W - tw) / 2, y), text, font=font, fill=fill)
+
+          center("SUGAR", font_lat_big, 325, (255, 255, 255, 255))
+          center(ar("وإذا مرضت"), font_ar_bold, 460, (255, 241, 184, 255))
+          center(ar("فهو يشفين"), font_ar_bold, 545, (255, 241, 184, 255))
+          center("Zakaria ALAzANi", font_lat_med, 645, (255, 255, 255, 255))
+          center("776568642", font_lat_small, 705, (220, 255, 250, 255))
+          center(ar("خدمة تطوير البرامج"), font_ar_small, 765, (255, 236, 179, 255))
+          center(ar("لخدمات أصحاب السكر"), font_ar_tiny, 825, (232, 255, 250, 255))
+
+          base = pathlib.Path("android/app/src/main/res")
+          sizes = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+          for folder, sz in sizes.items():
+              p = base / f"mipmap-{folder}"
+              p.mkdir(parents=True, exist_ok=True)
+              img.resize((sz, sz), Image.LANCZOS).save(p / "ic_launcher.png")
+
+          assets_img = pathlib.Path("assets/images")
+          assets_img.mkdir(parents=True, exist_ok=True)
+          img.resize((512, 512), Image.LANCZOS).save(assets_img / "logo.png")
+
+          for folder in base.glob("mipmap-anydpi-v26"):
+              shutil.rmtree(folder, ignore_errors=True)
+          PY
+
           python3 - << 'PY'
           import re, pathlib
-          for name in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+          for name in ["android/app/build.gradle.kts", "android/app/build.gradle"]:
               p = pathlib.Path(name)
               if not p.exists():
                   continue
               s = p.read_text()
-              # تفعيل coreLibraryDesugaring
-              s = s.replace("compileOptions {", "compileOptions {\n        coreLibraryDesugaringEnabled true", 1)
-              # إضافة مكتبة desugar_jdk_libs
-              if "desugar_jdk_libs" not in s:
-                  if "dependencies {" in s:
-                      s = s.replace("dependencies {", "dependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'", 1)
-                  else:
-                      s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
-              # رفع compileSdk و minSdk
-              s = re.sub(r"compileSdkVersion\s+\d+", "compileSdkVersion 35", s)
-              s = re.sub(r"minSdkVersion\s+\d+", "minSdkVersion 21", s)
+              if name.endswith(".kts"):
+                  if "isCoreLibraryDesugaringEnabled = true" not in s:
+                      s = s.replace("compileOptions {", "compileOptions {\n        isCoreLibraryDesugaringEnabled = true", 1)
+                  if "desugar_jdk_libs" not in s:
+                      if "dependencies {" in s:
+                          s = s.replace("dependencies {", 'dependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")', 1)
+                      else:
+                          s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+                  s = re.sub(r"compileSdk\s*=\s*(flutter\.compileSdkVersion|\d+)", "compileSdk = 35", s)
+                  s = re.sub(r"minSdk\s*=\s*(flutter\.minSdkVersion|\d+)", "minSdk = 21", s)
+                  s = re.sub(r"targetSdk\s*=\s*(flutter\.targetSdkVersion|\d+)", "targetSdk = 35", s)
+              else:
+                  if "coreLibraryDesugaringEnabled true" not in s:
+                      s = s.replace("compileOptions {", "compileOptions {\n        coreLibraryDesugaringEnabled true", 1)
+                  if "desugar_jdk_libs" not in s:
+                      if "dependencies {" in s:
+                          s = s.replace("dependencies {", "dependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'", 1)
+                      else:
+                          s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
+                  s = re.sub(r"compileSdkVersion\s+(flutter\.compileSdkVersion|\d+)", "compileSdkVersion 35", s)
+                  s = re.sub(r"minSdkVersion\s+(flutter\.minSdkVersion|\d+)", "minSdkVersion 21", s)
+                  s = re.sub(r"targetSdkVersion\s+(flutter\.targetSdkVersion|\d+)", "targetSdkVersion 35", s)
               p.write_text(s)
           PY
 
@@ -62,7 +143,7 @@ jobs:
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
               <uses-permission android:name="android.permission.VIBRATE"/>
               <application
-                  android:label="زكريا العزاني للسكر"
+                  android:label="Sugar - Zakaria ALAzANi"
                   android:name="${applicationName}"
                   android:icon="@mipmap/ic_launcher">
                   <activity
@@ -105,9 +186,16 @@ jobs:
 
           flutter pub get
           flutter build apk --release
+          flutter build appbundle --release
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Zakaria-Sugar-APK
+          name: Sugar-APK
           path: build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload AAB Google Play
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sugar-AAB-GooglePlay
+          path: build/app/outputs/bundle/release/app-release.aab
